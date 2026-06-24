@@ -1,3 +1,4 @@
+import folium
 import ee
 import streamlit as st
 

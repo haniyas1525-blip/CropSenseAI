@@ -1,8 +1,14 @@
-import folium
 import ee
+import streamlit as st
 
-# Initialize Earth Engine
-ee.Initialize(project='conductive-bot-499912-t2')
+service_account = st.secrets["gcp_service_account"]["client_email"]
+
+credentials = ee.ServiceAccountCredentials(
+    service_account,
+    key_data=st.secrets["gcp_service_account"]["private_key"]
+)
+
+ee.Initialize(credentials)
 
 
 def create_map(area_name, selected_layer):

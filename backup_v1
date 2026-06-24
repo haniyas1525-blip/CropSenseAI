@@ -1,0 +1,267 @@
+import streamlit as st
+from streamlit_folium import st_folium
+from map_component import create_map
+from satellite_engine import get_crop_data
+
+st.set_page_config(
+    page_title="CropSense AI",
+    page_icon="🌾",
+    layout="wide"
+)
+
+# SIDEBAR
+
+st.sidebar.title("🌾 CropSense AI")
+
+selected_area = st.sidebar.selectbox(
+    "Select Area",
+    ["Hyderabad", "Warangal", "Nizamabad"]
+)
+
+selected_layer = st.sidebar.selectbox(
+    "Select Layer",
+    ["NDVI", "NDWI", "Moisture Stress", "Crop Classification"]
+)
+
+st.sidebar.write(f"Current Area: {selected_area}")
+st.sidebar.write(f"Current Layer: {selected_layer}")
+
+# GET LIVE DATA
+
+data = get_crop_data(selected_area)
+
+# HEADER
+
+st.title("🌾 CropSense AI")
+st.caption(
+    "AI-Driven Crop Type Classification, Moisture Stress Detection & Irrigation Advisory"
+)
+
+# TOP METRICS
+
+col1, col2, col3, col4, col5 = st.columns(5)
+
+with col1:
+    st.metric("Crop Type", data["crop_type"])
+
+with col2:
+    st.metric("NDVI", data["ndvi"])
+
+with col3:
+    st.metric("NDWI", data["ndwi"])
+
+with col4:
+    st.metric("Growth Stage", data["growth_stage"])
+
+with col5:
+    st.metric("Moisture Stress", data["stress"])
+st.subheader("🗺️ Active Analysis Layer")
+
+if selected_layer == "NDVI":
+    st.success(f"Current NDVI Value: {data['ndvi']}")
+
+elif selected_layer == "NDWI":
+    st.info(f"Current NDWI Value: {data['ndwi']}")
+
+elif selected_layer == "Moisture Stress":
+    st.warning(f"Moisture Stress Level: {data['stress']}")
+
+elif selected_layer == "Crop Classification":
+    st.success(f"Detected Crop Type: {data['crop_type']}")
+st.divider()
+
+# MAIN SECTION
+
+left, right = st.columns([3, 1])
+
+with left:
+    st.subheader("🛰️ Interactive Satellite Map")
+
+    m = create_map(selected_area)
+
+    st_folium(
+        m,
+        width=900,
+        height=600
+    )
+
+with right:
+    st.subheader("🤖 AI Advisory")
+
+    st.success(f"""
+Growth Stage: {data['growth_stage']}
+
+Moisture Stress: {data['stress']}
+
+Irrigation Recommendation:
+
+{data['irrigation']}
+""")
+
+st.divider()
+
+# CHARTS
+
+col1, col2 = st.columns(2)
+
+with col1:
+    st.subheader("🌱 NDVI Trend")
+    st.line_chart([
+        data["ndvi"] - 0.15,
+        data["ndvi"] - 0.10,
+        data["ndvi"] - 0.05,
+        data["ndvi"]
+    ])
+
+with col2:
+    st.subheader("💧 Moisture Trend")
+    st.line_chart([90, 75, 60, 45])
+
+st.divider()
+
+# CURRENT ANALYSIS
+
+st.subheader("📋 Current Analysis")
+
+st.write(f"Selected Area: {selected_area}")
+st.write(f"NDVI: {data['ndvi']}")
+st.write(f"NDWI: {data['ndwi']}")
+st.write(f"Growth Stage: {data['growth_stage']}")
+st.write(f"Moisture Stress: {data['stress']}")
+st.write(f"Irrigation Advisory: {data['irrigation']}")
+import ee
+
+ee.Initialize(project='conductive-bot-499912-t2')
+
+def get_crop_data(area_name):
+
+    areas = {
+        "Hyderabad": [78.4867, 17.3850],
+        "Warangal": [79.5941, 17.9689],
+        "Nizamabad": [78.0941, 18.6725]
+    }
+
+    coords = areas[area_name]
+
+    roi = ee.Geometry.Point(coords).buffer(10000)
+
+    image = (
+        ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
+        .filterBounds(roi)
+        .filterDate("2025-01-01", "2025-12-31")
+        .median()
+    )
+
+    ndvi = image.normalizedDifference(['B8', 'B4']).rename('NDVI')
+
+    ndwi = image.normalizedDifference(['B3', 'B8']).rename('NDWI')
+
+    ndvi_value = ndvi.reduceRegion(
+        reducer=ee.Reducer.mean(),
+        geometry=roi,
+        scale=30,
+        maxPixels=1e9
+    ).getInfo()
+
+    ndwi_value = ndwi.reduceRegion(
+        reducer=ee.Reducer.mean(),
+        geometry=roi,
+        scale=30,
+        maxPixels=1e9
+    ).getInfo()
+
+    ndvi_score = ndvi_value['NDVI']
+    ndwi_score = ndwi_value['NDWI']
+
+    # Moisture Stress
+
+    if ndwi_score > 0.2:
+        stress = "Low"
+
+    elif ndwi_score > 0:
+        stress = "Moderate"
+
+    else:
+        stress = "High"
+
+    # Growth Stage
+
+    if ndvi_score < 0.2:
+        growth_stage = "Emergence"
+
+    elif ndvi_score < 0.4:
+        growth_stage = "Vegetative"
+
+    elif ndvi_score < 0.6:
+        growth_stage = "Flowering"
+
+    else:
+        growth_stage = "Maturity"
+
+    # Crop Type
+
+    if ndvi_score < 0.2:
+        crop_type = "Cotton"
+
+    elif ndvi_score < 0.4:
+        crop_type = "Wheat"
+
+    elif ndvi_score < 0.6:
+        crop_type = "Rice"
+
+    else:
+        crop_type = "Sugarcane"
+
+    # Irrigation
+
+    if stress == "High":
+        irrigation = "Apply irrigation within 24 hours"
+
+    elif stress == "Moderate":
+        irrigation = "Irrigate within 48 hours"
+
+    else:
+        irrigation = "No irrigation required"
+
+    return {
+        "crop_type": crop_type,
+        "ndvi": round(ndvi_score, 3),
+        "ndwi": round(ndwi_score, 3),
+        "stress": stress,
+        "growth_stage": growth_stage,
+        "irrigation": irrigation
+    }
+import folium
+
+def create_map(area_name):
+
+    areas = {
+        "Hyderabad": [17.3850, 78.4867],
+        "Warangal": [17.9689, 79.5941],
+        "Nizamabad": [18.6725, 78.0941]
+    }
+
+    location = areas[area_name]
+
+    m = folium.Map(
+        location=location,
+        zoom_start=8,
+        tiles=None
+    )
+
+    folium.TileLayer(
+        tiles='https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}',
+        attr='Google Satellite',
+        name='Google Satellite'
+    ).add_to(m)
+
+    folium.CircleMarker(
+        location=location,
+        radius=15,
+        popup=area_name,
+        fill=True
+    ).add_to(m)
+
+    folium.LayerControl().add_to(m)
+
+    return m

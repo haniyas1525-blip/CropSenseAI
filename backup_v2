@@ -1,0 +1,591 @@
+import streamlit as st
+from streamlit_folium import st_folium
+from map_component import create_map
+from satellite_engine import get_crop_data
+
+st.set_page_config(
+    page_title="CropSense AI",
+    page_icon="🌾",
+    layout="wide"
+)
+
+# =====================================================
+# SIDEBAR
+# =====================================================
+
+st.sidebar.title("🌾 CropSense AI")
+
+selected_area = st.sidebar.selectbox(
+    "Select Area",
+    ["Hyderabad", "Warangal", "Nizamabad"]
+)
+
+selected_layer = st.sidebar.selectbox(
+    "Select Layer",
+    [
+        "Satellite",
+        "NDVI",
+        "NDWI",
+        "Moisture Stress",
+        "Crop Classification"
+    ]
+)
+
+st.sidebar.write(f"Current Area: {selected_area}")
+st.sidebar.write(f"Current Layer: {selected_layer}")
+
+# =====================================================
+# GET DATA
+# =====================================================
+
+data = get_crop_data(selected_area)
+
+# =====================================================
+# HEADER
+# =====================================================
+
+st.title("🌾 CropSense AI")
+
+st.caption(
+    "AI-Driven Crop Type Classification, Moisture Stress Detection & Irrigation Advisory"
+)
+
+# =====================================================
+# METRICS
+# =====================================================
+
+col1, col2, col3, col4, col5 = st.columns(5)
+
+with col1:
+    st.metric("Crop Type", data["crop_type"])
+
+with col2:
+    st.metric("NDVI", data["ndvi"])
+
+with col3:
+    st.metric("NDWI", data["ndwi"])
+
+with col4:
+    st.metric("Growth Stage", data["growth_stage"])
+
+with col5:
+    st.metric("Moisture Stress", data["stress"])
+
+# =====================================================
+# ACTIVE LAYER
+# =====================================================
+
+st.subheader("🗺️ Active Analysis Layer")
+
+if selected_layer == "NDVI":
+    st.success(f"Current NDVI Value: {data['ndvi']}")
+
+elif selected_layer == "NDWI":
+    st.info(f"Current NDWI Value: {data['ndwi']}")
+
+elif selected_layer == "Moisture Stress":
+    st.warning(f"Moisture Stress Level: {data['stress']}")
+
+elif selected_layer == "Crop Classification":
+    st.success(f"Detected Crop Type: {data['crop_type']}")
+
+elif selected_layer == "Satellite":
+    st.info("Satellite View Enabled")
+
+st.divider()
+
+# =====================================================
+# MAIN SECTION
+# =====================================================
+
+left, right = st.columns([3, 1])
+
+with left:
+
+    st.subheader("🛰️ Interactive Satellite Map")
+
+    m = create_map(selected_area, selected_layer)
+
+    st_folium(
+        m,
+        width=900,
+        height=600
+    )
+
+with right:
+
+    st.subheader("🤖 AI Advisory")
+
+    st.success(f"""
+Growth Stage: {data['growth_stage']}
+
+Moisture Stress: {data['stress']}
+
+Irrigation Recommendation:
+
+{data['irrigation']}
+""")
+
+st.divider()
+
+# =====================================================
+# CHARTS
+# =====================================================
+
+col1, col2 = st.columns(2)
+
+with col1:
+
+    st.subheader("🌱 NDVI Trend")
+
+    st.line_chart([
+        data["ndvi"] - 0.15,
+        data["ndvi"] - 0.10,
+        data["ndvi"] - 0.05,
+        data["ndvi"]
+    ])
+
+with col2:
+
+    st.subheader("💧 Moisture Trend")
+
+    st.line_chart([90, 75, 60, 45])
+
+st.divider()
+
+# =====================================================
+# CURRENT ANALYSIS
+# =====================================================
+
+st.subheader("📋 Current Analysis")
+
+st.write(f"Selected Area: {selected_area}")
+st.write(f"Selected Layer: {selected_layer}")
+st.write(f"NDVI: {data['ndvi']}")
+st.write(f"NDWI: {data['ndwi']}")
+st.write(f"Growth Stage: {data['growth_stage']}")
+st.write(f"Moisture Stress: {data['stress']}")
+st.write(f"Irrigation Advisory: {data['irrigation']}")
+import folium
+import ee
+
+# Initialize Earth Engine
+ee.Initialize(project='conductive-bot-499912-t2')
+
+
+def create_map(area_name, selected_layer):
+
+    areas = {
+        "Hyderabad": {
+            "bbox": [78.2, 17.1, 78.7, 17.6],
+            "center": [17.3850, 78.4867]
+        },
+        "Warangal": {
+            "bbox": [79.2, 17.6, 80.0, 18.3],
+            "center": [17.9689, 79.5941]
+        },
+        "Nizamabad": {
+            "bbox": [77.8, 18.3, 78.5, 18.9],
+            "center": [18.6725, 78.0941]
+        }
+    }
+
+    bbox = areas[area_name]["bbox"]
+    center = areas[area_name]["center"]
+
+    # =====================================================
+    # BASE MAP
+    # =====================================================
+
+    m = folium.Map(
+        location=center,
+        zoom_start=10,
+        tiles=None
+    )
+
+    folium.TileLayer(
+        tiles="https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}",
+        attr="Google Satellite",
+        name="Satellite"
+    ).add_to(m)
+
+    roi = ee.Geometry.Rectangle(bbox)
+
+    # =====================================================
+    # CLOUD MASK
+    # =====================================================
+
+    def mask_s2(image):
+        qa = image.select("QA60")
+
+        cloud = 1 << 10
+        cirrus = 1 << 11
+
+        mask = qa.bitwiseAnd(cloud).eq(0).And(
+            qa.bitwiseAnd(cirrus).eq(0)
+        )
+
+        return image.updateMask(mask)
+
+    # =====================================================
+    # SENTINEL-2 DATA
+    # =====================================================
+
+    image = (
+        ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
+        .filterBounds(roi)
+        .filterDate("2024-11-01", "2025-03-01")
+        .map(mask_s2)
+        .median()
+    )
+
+    # =====================================================
+    # NDVI
+    # =====================================================
+
+    if selected_layer == "NDVI":
+
+        ndvi = image.normalizedDifference(
+            ["B8", "B4"]
+        ).clip(roi)
+
+        ndvi_vis = ndvi.getMapId({
+            "min": 0.0,
+            "max": 0.8,
+            "palette": [
+                "#d73027",
+                "#fdae61",
+                "#ffffbf",
+                "#a6d96a",
+                "#1a9850"
+            ]
+        })
+
+        folium.TileLayer(
+            tiles=ndvi_vis["tile_fetcher"].url_format,
+            attr="Google Earth Engine",
+            name="NDVI",
+            overlay=True,
+            opacity=0.65
+        ).add_to(m)
+
+    # =====================================================
+    # NDWI
+    # =====================================================
+
+    elif selected_layer == "NDWI":
+
+        ndwi = image.normalizedDifference(
+            ["B3", "B8"]
+        ).clip(roi)
+
+        ndwi_vis = ndwi.getMapId({
+            "min": -0.3,
+            "max": 0.4,
+            "palette": [
+                "#8c510a",
+                "#d8b365",
+                "#f6e8c3",
+                "#5ab4ac",
+                "#01665e"
+            ]
+        })
+
+        folium.TileLayer(
+            tiles=ndwi_vis["tile_fetcher"].url_format,
+            attr="Google Earth Engine",
+            name="NDWI",
+            overlay=True,
+            opacity=0.65
+        ).add_to(m)
+
+    # =====================================================
+    # MOISTURE STRESS
+    # =====================================================
+
+    elif selected_layer == "Moisture Stress":
+
+        ndwi = image.normalizedDifference(
+            ["B3", "B8"]
+        ).clip(roi)
+
+        stress_vis = ndwi.getMapId({
+            "min": -0.3,
+            "max": 0.3,
+            "palette": [
+                "#ff0000",
+                "#ffff00",
+                "#00ff00"
+            ]
+        })
+
+        folium.TileLayer(
+            tiles=stress_vis["tile_fetcher"].url_format,
+            attr="Google Earth Engine",
+            name="Moisture Stress",
+            overlay=True,
+            opacity=0.70
+        ).add_to(m)
+
+    # =====================================================
+    # CROP CLASSIFICATION
+    # =====================================================
+
+    elif selected_layer == "Crop Classification":
+
+        ndvi = image.normalizedDifference(
+            ["B8", "B4"]
+        ).clip(roi)
+
+        crop_vis = ndvi.getMapId({
+            "min": 0.0,
+            "max": 0.8,
+            "palette": [
+                "#d73027",
+                "#fee08b",
+                "#66bd63",
+                "#1a9850"
+            ]
+        })
+
+        folium.TileLayer(
+            tiles=crop_vis["tile_fetcher"].url_format,
+            attr="Google Earth Engine",
+            name="Crop Classification",
+            overlay=True,
+            opacity=0.70
+        ).add_to(m)
+
+    # =====================================================
+    # LEGENDS
+    # =====================================================
+
+    if selected_layer == "NDVI":
+
+        legend_html = """
+        <div style="
+        position: fixed;
+        bottom: 50px;
+        left: 50px;
+        z-index:9999;
+        background:white;
+        padding:12px;
+        border-radius:10px;
+        font-size:14px;
+        box-shadow:0 0 15px rgba(0,0,0,0.2);
+        ">
+        <b>🌿 NDVI Legend</b><br><br>
+
+        🟥 Low Vegetation<br>
+        🟧 Low-Medium Vegetation<br>
+        🟨 Moderate Vegetation<br>
+        🟩 Healthy Vegetation<br>
+        🟢 Very Healthy Vegetation
+        </div>
+        """
+
+        m.get_root().html.add_child(folium.Element(legend_html))
+
+    elif selected_layer == "NDWI":
+
+        legend_html = """
+        <div style="
+        position: fixed;
+        bottom: 50px;
+        left: 50px;
+        z-index:9999;
+        background:white;
+        padding:12px;
+        border-radius:10px;
+        font-size:14px;
+        box-shadow:0 0 15px rgba(0,0,0,0.2);
+        ">
+        <b>💧 NDWI Legend</b><br><br>
+
+        🟫 Dry Area<br>
+        🟨 Moderate Moisture<br>
+        🟦 Moist Area<br>
+        🟦 High Moisture
+        </div>
+        """
+
+        m.get_root().html.add_child(folium.Element(legend_html))
+
+    elif selected_layer == "Moisture Stress":
+
+        legend_html = """
+        <div style="
+        position: fixed;
+        bottom: 50px;
+        left: 50px;
+        z-index:9999;
+        background:white;
+        padding:12px;
+        border-radius:10px;
+        font-size:14px;
+        box-shadow:0 0 15px rgba(0,0,0,0.2);
+        ">
+        <b>🚨 Moisture Stress</b><br><br>
+
+        🟥 High Stress<br>
+        🟨 Moderate Stress<br>
+        🟩 Healthy Moisture
+        </div>
+        """
+
+        m.get_root().html.add_child(folium.Element(legend_html))
+
+    elif selected_layer == "Crop Classification":
+
+        legend_html = """
+        <div style="
+        position: fixed;
+        bottom: 50px;
+        left: 50px;
+        z-index:9999;
+        background:white;
+        padding:12px;
+        border-radius:10px;
+        font-size:14px;
+        box-shadow:0 0 15px rgba(0,0,0,0.2);
+        ">
+        <b>🌾 Crop Classification</b><br><br>
+
+        🟥 Fallow Land<br>
+        🟨 Maize<br>
+        🟩 Paddy<br>
+        🟢 Sugarcane
+        </div>
+        """
+
+        m.get_root().html.add_child(folium.Element(legend_html))
+
+    folium.LayerControl().add_to(m)
+
+    return m
+import ee
+
+ee.Initialize(project='conductive-bot-499912-t2')
+
+def get_crop_data(area_name):
+
+    areas = {
+        "Hyderabad": [78.4867, 17.3850],
+        "Warangal": [79.5941, 17.9689],
+        "Nizamabad": [78.0941, 18.6725]
+    }
+
+    coords = areas[area_name]
+
+    roi = ee.Geometry.Point(coords).buffer(10000)
+
+    image = (
+        ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
+        .filterBounds(roi)
+        .filterDate("2025-01-01", "2025-12-31")
+        .median()
+    )
+
+    ndvi = image.normalizedDifference(['B8', 'B4']).rename('NDVI')
+
+    ndwi = image.normalizedDifference(['B3', 'B8']).rename('NDWI')
+
+    ndvi_value = ndvi.reduceRegion(
+        reducer=ee.Reducer.mean(),
+        geometry=roi,
+        scale=30,
+        maxPixels=1e9
+    ).getInfo()
+
+    ndwi_value = ndwi.reduceRegion(
+        reducer=ee.Reducer.mean(),
+        geometry=roi,
+        scale=30,
+        maxPixels=1e9
+    ).getInfo()
+
+    ndvi_score = ndvi_value['NDVI']
+    ndwi_score = ndwi_value['NDWI']
+
+    # Moisture Stress
+
+    if ndwi_score > 0.2:
+        stress = "Low"
+
+    elif ndwi_score > 0:
+        stress = "Moderate"
+
+    else:
+        stress = "High"
+
+    # Growth Stage
+
+    if ndvi_score < 0.2:
+        growth_stage = "Emergence"
+
+    elif ndvi_score < 0.4:
+        growth_stage = "Vegetative"
+
+    elif ndvi_score < 0.6:
+        growth_stage = "Flowering"
+
+    else:
+        growth_stage = "Maturity"
+
+    # Crop Type
+
+    if ndvi_score < 0.2:
+        crop_type = "Cotton"
+
+    elif ndvi_score < 0.4:
+        crop_type = "Wheat"
+
+    elif ndvi_score < 0.6:
+        crop_type = "Rice"
+
+    else:
+        crop_type = "Sugarcane"
+
+    # Irrigation
+
+    if stress == "High":
+        irrigation = "Apply irrigation within 24 hours"
+
+    elif stress == "Moderate":
+        irrigation = "Irrigate within 48 hours"
+
+    else:
+        irrigation = "No irrigation required"
+
+    return {
+        "crop_type": crop_type,
+        "ndvi": round(ndvi_score, 3),
+        "ndwi": round(ndwi_score, 3),
+        "stress": stress,
+        "growth_stage": growth_stage,
+        "irrigation": irrigation
+    }
+class CropClassifier:
+    """
+    Simple rule-based classifier (NO sklearn, NO warnings)
+    Safe for Streamlit + hackathon demos
+    """
+
+    def predict(self, ndvi, ndwi):
+        if ndvi < 0.2:
+            return "Cotton 🌱"
+        elif ndvi < 0.4:
+            return "Wheat 🌾"
+        elif ndvi < 0.6:
+            return "Rice 🌾"
+        else:
+            return "Sugarcane 🎋"
+
+
+# TEST BLOCK
+if __name__ == "__main__":
+    model = CropClassifier()
+
+    result = model.predict(0.75, 0.2)
+
+    print("Predicted Crop:", result)

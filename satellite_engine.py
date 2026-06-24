@@ -1,4 +1,5 @@
 import ee
+import streamlit as st
 
 from growth_stage_engine import get_growth_stage
 from moisture_engine import get_stress
@@ -10,7 +11,14 @@ from weather_engine import get_weather
 # EARTH ENGINE INITIALIZATION
 # =====================================================
 
-ee.Initialize(project='conductive-bot-499912-t2')
+service_account = st.secrets["gcp_service_account"]["client_email"]
+
+credentials = ee.ServiceAccountCredentials(
+    service_account,
+    key_data=st.secrets["gcp_service_account"]["private_key"]
+)
+
+ee.Initialize(credentials)
 
 # =====================================================
 # MAIN FUNCTION
